@@ -1,7 +1,7 @@
 // Orbit Sound — ポップアップ画面（A. ステージ × 淡いパステル）
 (() => {
   'use strict';
-  const { PRESETS, DEFAULTS, MOTIONS, BOUNCE, sanitize } = globalThis.OrbitSound;
+  const { PRESETS, DEFAULTS, MOTIONS, INTENSITY, BOUNCE, sanitize } = globalThis.OrbitSound;
 
   // 確認用ページ（tests/popup-preview.html）から開かれたときは、偽物の拡張機能につなぐ。
   // 本物のポップアップでは window.parent === window なので、常に chrome.tabs を使う。
@@ -21,6 +21,14 @@
   const TONE_LABEL = { flat: 'そのまま', slowed: 'Slowed', spedup: 'Sped Up', bass: '重低音', hall: 'ホール', custom: 'カスタム' };
   const TONE_TITLE = { flat: 'そのまま', slowed: 'Slowed + Reverb', spedup: 'Sped Up', bass: '重低音', hall: 'ホール', custom: 'カスタム' };
   const TONE_KEYS = ['speed', 'bass', 'clarity', 'reverb', 'roomSize'];
+
+  // 動きの強さ：おだやか／ふつう／しっかり
+  const LEVEL_ORDER = ['soft', 'normal', 'strong'];
+  const LEVEL_TITLE = {
+    soft: '左右の差を小さく、低音は真ん中のまま。長く聴いても疲れにくい',
+    normal: '自然な聞こえ方に近い強さ（おすすめ）',
+    strong: '左右・前後をはっきり。動きは分かりやすいが、疲れやすい'
+  };
 
   // Beat Sync：オフ／テンポに合わせて回る／拍ごとに跳ねて進む
   const BEAT_ORDER = ['off', 'sync', 'bounce'];
@@ -55,14 +63,13 @@
     volume: (v) => `${Math.round(v * 100)}%`,
     orbitRate: () => (settings.beat === 'off' ? `${settings.orbitSeconds.toFixed(1)}秒/周` : `${settings.beatsPerTurn}拍/周`),
     orbitDepth: (v) => `${Math.round(v * 100)}%`,
-    spatial: (v) => `${Math.round(v * 100)}%`,
     speed: (v) => `×${v.toFixed(2)}`,
     bass: (v) => `+${v.toFixed(1)} dB`,
     clarity: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`,
     reverb: (v) => `${Math.round(v * 100)}%`,
     roomSize: (v) => `${v.toFixed(1)} 秒`
   };
-  const SHEET_SLIDERS = ['orbitDepth', 'spatial', 'speed', 'bass', 'clarity', 'reverb', 'roomSize'];
+  const SHEET_SLIDERS = ['orbitDepth', 'speed', 'bass', 'clarity', 'reverb', 'roomSize'];
 
   const toneOf = (s) => (TONE_ORDER.includes(s.preset) ? s.preset : 'custom');
   const motionOf = (s) => (s.orbitDepth === 0 ? 'none' : s.motion);
@@ -145,11 +152,12 @@
     thumb.style.height = `${sel.offsetHeight}px`;
     thumb.style.transform = `translate(${sel.offsetLeft}px, ${sel.offsetTop}px)`;
   }
-  function moveThumbs() { moveThumb($('motions')); moveThumb($('tones')); moveThumb($('beats')); }
+  const SEGMENTS = ['motions', 'tones', 'levels', 'beats'];
+  function moveThumbs() { for (const id of SEGMENTS) moveThumb($(id)); }
   // 開いた直後は滑らせずに置き、設定を読み込んだあとの操作から滑らせる
   function enableSlide() {
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      for (const id of ['motions', 'tones', 'beats']) $(id).classList.add('slide-ready');
+      for (const id of SEGMENTS) $(id).classList.add('slide-ready');
     }));
   }
 
@@ -179,6 +187,20 @@
       b.title = TONE_TITLE[name];
       b.textContent = TONE_LABEL[name];
       b.addEventListener('click', () => pickTone(name));
+      box.appendChild(b);
+    }
+  }
+  function buildLevels() {
+    const box = $('levels');
+    addThumb(box);
+    for (const name of LEVEL_ORDER) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.dataset.level = name;
+      b.title = LEVEL_TITLE[name];
+      b.textContent = INTENSITY[name].label;
+      b.addEventListener('click', () => update({ ...settings, intensity: name, enabled: true }));
       box.appendChild(b);
     }
   }
@@ -243,6 +265,9 @@
     }
     for (const b of $('tones').querySelectorAll('button')) {
       b.setAttribute('aria-checked', String(b.dataset.tone === tone));
+    }
+    for (const b of $('levels').querySelectorAll('button')) {
+      b.setAttribute('aria-checked', String(b.dataset.level === settings.intensity));
     }
     for (const b of $('beats').querySelectorAll('button')) {
       b.setAttribute('aria-checked', String(b.dataset.beat === settings.beat));
@@ -618,6 +643,7 @@
   async function init() {
     buildMotions();
     buildTones();
+    buildLevels();
     buildBeats();
     bind();
     render();

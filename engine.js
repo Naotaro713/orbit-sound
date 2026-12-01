@@ -68,7 +68,7 @@
     motion: 'lr',      // 8D 回転の種類（MOTIONS のどれか）
     orbitDepth: 0,     // 8D 回転の深さ 0〜1
     orbitSeconds: 8,   // 頭のまわりを1周する秒数
-    spatial: 0.85,     // 立体感の強さ 0〜1（3D の動きに足す、左右の振れの大きさ）
+    intensity: 'normal', // 動きの強さ：'soft'（おだやか）｜'normal'（ふつう）｜'strong'（しっかり）。INTENSITY を参照
     volume: 1,         // 0〜3（=300%）
     speed: 1,          // 再生速度 0.5〜1.5（ピッチも一緒に変わる）
     bass: 0,           // 低音の持ち上げ（dB）
@@ -79,6 +79,19 @@
     beatsPerTurn: 8    // Beat Sync のとき、何拍で頭のまわりを1周するか（BEAT_TURNS のどれか）
   });
 
+  // 動きの強さ（0.6.0〜）。強すぎると片耳だけの時間ができて疲れるので、自然な聞こえ方に近づける。
+  //   bassHz   ：これより低い音は回さず、両耳に同じように出す（重い音が片耳に寄ると圧迫感が出るため）
+  //   sideLow  ：左右の差を何倍に残すか（1500Hz より低い音）。実際の頭でも、低めの音は反対の耳に回り込む
+  //   sideHigh ：同じく 1500Hz より高い音。1 なら差をそのまま、0.7 で真横の差は最大約15dB
+  //   spatial  ：3D の動きに足す左右の振れ
+  //   lpStereo / lpHrtf ：後ろ側で高音を削る量（Hz）
+  //   distStereo / distHrtf ：前後での音量の揺れ（前で 1 + 値、後ろで 1 − 値 倍）
+  const INTENSITY = Object.freeze({
+    soft:   { label: 'おだやか', bassHz: 250, sideLow: 0.30, sideHigh: 0.55, spatial: 0.55, lpStereo: 3000, lpHrtf: 2500, distStereo: 0.05, distHrtf: 0.07 },
+    normal: { label: 'ふつう',   bassHz: 200, sideLow: 0.45, sideHigh: 0.70, spatial: 0.75, lpStereo: 4500, lpHrtf: 4000, distStereo: 0.08, distHrtf: 0.11 },
+    strong: { label: 'しっかり', bassHz: 140, sideLow: 0.65, sideHigh: 0.88, spatial: 0.95, lpStereo: 7000, lpHrtf: 6000, distStereo: 0.12, distHrtf: 0.18 }
+  });
+
   const BEAT_MODES = ['off', 'sync', 'bounce'];
   const BEAT_TURNS = [1, 2, 4, 8, 16];
 
@@ -86,7 +99,6 @@
   const LIMITS = Object.freeze({
     orbitDepth: [0, 1],
     orbitSeconds: [2, 20],
-    spatial: [0, 1],
     volume: [0, 3],
     speed: [0.5, 1.5],
     bass: [0, 12],
@@ -121,6 +133,7 @@
     for (const key of Object.keys(LIMITS)) {
       out[key] = clamp(src[key] ?? DEFAULTS[key], LIMITS[key], DEFAULTS[key]);
     }
+    out.intensity = Object.prototype.hasOwnProperty.call(INTENSITY, src.intensity) ? src.intensity : DEFAULTS.intensity;
     out.beat = BEAT_MODES.includes(src.beat) ? src.beat : DEFAULTS.beat;
     out.beatsPerTurn = BEAT_TURNS.includes(src.beatsPerTurn) ? src.beatsPerTurn : DEFAULTS.beatsPerTurn;
     return out;
@@ -176,11 +189,10 @@
     return v;
   }
 
-  // 後ろ側でこもらせるローパスの基準と振れ幅（Hz）
+  // 後ろ側でこもらせるローパスの基準（Hz）。後ろでどこまで下げるかは INTENSITY の lpStereo / lpHrtf
   const LP_BASE = 11000;
-  const LP_SWING = 7000;        // 左右モード
-  const LP_SWING_HRTF = 6000;   // HRTF モード（後ろ側で 5000Hz まで下げ、後ろだと分かりやすくする）
-  const HRTF_GAIN = 1.0;        // HRTF を通したときの音量の合わせ（テストで調整）
+  const SIDE_SPLIT = 1500;      // 左右の差を、低め・高めに分けて小さくするときの境目（Hz）
+  const HRTF_GAIN = 1.15;       // 0.6.0 で左右の差を控えめにしたぶん小さく聞こえるので、少し持ち上げる      // HRTF を通したときの音量の合わせ（テストで調整）
   const SMOOTH = 0.06;          // 値を変えるときのなめらかさ（秒）
 
   // 方向をはっきりさせる手がかり（0.4.0 で追加）
@@ -189,9 +201,7 @@
   const ITD_BASE = 0.0008;      // どの道も、この分だけ遅らせてそろえる（秒）。ずれると音がにじむため
   const ITD_STEREO = 0.00065;   // 左右モード：真横での時間差
   const ITD_HRTF = 0.0003;      // HRTF モード：HRTF 自体にも時間差があるので、足すのは控えめ
-  // ・距離感：前で少し大きく（1 + 値 倍）、後ろで少し小さく（1 − 値 倍）。平均の音量は変えない
-  const DIST_STEREO = 0.12;     // 左右モード（前後の差 約2dB）
-  const DIST_HRTF = 0.18;       // HRTF モード（立体感 100% で前後の差 約3dB）
+  // ・距離感：前で少し大きく（1 + 値 倍）、後ろで少し小さく（1 − 値 倍）。平均の音量は変えない（値は INTENSITY）
   // ・部屋の響き：回っているときだけ、うっすら残響を足す。響きは動かさないので、音だけが動いて聞こえる
   // （多すぎると両耳に同じ響きが入り、左右の差が小さくなる。0.08 で真横の左右差は約23dB）
   const AMBIENCE = 0.08;
@@ -436,8 +446,28 @@
 
       this.input.connect(this.bassFilter).connect(this.clarityFilter);
 
-      // 8D の出口（左右・HRTF・中央 の3本の道がここで合流する）
+      // 8D の出口（左右・HRTF・中央・低音 の道がここで合流する）
       this.motionOut = ctx.createGain();
+
+      // 低音を真ん中に残す（0.6.0〜）：音を bassHz で低い音と高い音に分け、高い音だけを動かす。
+      // 分けたものを足し直すと、元の音と同じ大きさになる組み合わせ（Linkwitz-Riley）を使う。
+      // 中央の道も「分けて足し直した音」を使い、どの道も同じだけ位相（波のずれ）をそろえる
+      this.bassLow = this.makeSplit('lowpass', INTENSITY.normal.bassHz);
+      this.bassHigh = this.makeSplit('highpass', INTENSITY.normal.bassHz);
+      this.clarityFilter.connect(this.bassLow.input);
+      this.clarityFilter.connect(this.bassHigh.input);
+      this.moveIn = this.bassHigh.output;    // 動かす音（高い音）
+      this.recombined = ctx.createGain();    // 分けて足し直した音（中央の道用）
+      this.bassLow.output.connect(this.recombined);
+      this.bassHigh.output.connect(this.recombined);
+      this.bassCenterGain = ctx.createGain(); // 動かしているときの低音（真ん中のまま）
+      this.bassCenterGain.gain.value = 0;
+      this.bassDelay = ctx.createDelay(0.01);
+      this.bassLow.output.connect(this.bassDelay).connect(this.bassCenterGain).connect(this.motionOut);
+
+      // 左右の差を控えめにする部品（反対の耳にも少し届ける）は、左右・HRTF の道それぞれで、
+      // 耳の時間差をつける前に通す（あとに通すと、反対の耳に「早い音」が混ざって時間差が消えるため）
+      this.widths = [];
 
       const f0 = 1 / DEFAULTS.orbitSeconds;
       const start = ctx.currentTime + 0.01;
@@ -451,7 +481,8 @@
       this.depthFilter.frequency.value = LP_BASE;
       this.stItd = this.makeItd();
       this.stDist = ctx.createGain();
-      this.clarityFilter.connect(this.stereoGain).connect(this.panner).connect(this.depthFilter).connect(this.stItd.input);
+      this.moveIn.connect(this.stereoGain).connect(this.panner).connect(this.depthFilter);
+      this.makeWidth(this.depthFilter, this.stItd.input);
       this.stItd.output.connect(this.stDist).connect(this.motionOut);
 
       this.lfoSin = ctx.createOscillator();
@@ -501,7 +532,8 @@
       this.hrtfPan.pan.value = 0;
       this.hrtfItd = this.makeItd();
       this.hrtfDist = ctx.createGain();
-      this.clarityFilter.connect(this.mono).connect(this.hrtf).connect(this.hrtfFilter).connect(this.hrtfPan).connect(this.hrtfItd.input);
+      this.moveIn.connect(this.mono).connect(this.hrtf).connect(this.hrtfFilter).connect(this.hrtfPan);
+      this.makeWidth(this.hrtfPan, this.hrtfItd.input);
       this.hrtfItd.output.connect(this.hrtfDist).connect(this.hrtfGain).connect(this.motionOut);
 
       this.oscX = ctx.createOscillator();
@@ -528,7 +560,8 @@
       this.centerGain.gain.value = 1;
       this.centerDelay = ctx.createDelay(0.01); // ほかの道と同じだけ遅らせる
       this.centerDelay.delayTime.value = ITD_BASE;
-      this.clarityFilter.connect(this.centerDelay).connect(this.centerGain).connect(this.motionOut);
+      this.bassDelay.delayTime.value = ITD_BASE;
+      this.recombined.connect(this.centerDelay).connect(this.centerGain).connect(this.motionOut);
       this.stereoGain.gain.value = 0;
 
       // リバーブ（原音と残響を混ぜる）
@@ -606,6 +639,50 @@
       amtL.connect(dL.delayTime);
       amtR.connect(dR.delayTime);
       return { input: split, output: merge, dL, dR, amtL, amtR };
+    }
+
+    // 音を低い音・高い音に分ける部品（2つ重ねて急な分け方にする。低い音と高い音を足すと元の大きさに戻る）
+    makeSplit(type, freq) {
+      const a = this.ctx.createBiquadFilter(), b = this.ctx.createBiquadFilter();
+      // Web Audio の lowpass / highpass の Q は dB で指定する。−3.01dB（＝0.707）で山のない形（Butterworth）になる
+      for (const f of [a, b]) { f.type = type; f.frequency.value = freq; f.Q.value = -3.0103; }
+      a.connect(b);
+      return { input: a, output: b, filters: [a, b] };
+    }
+
+    // 左右の差を控えめにする部品：input（ステレオ）→ output
+    //   Mid（両耳に共通）＝(左＋右)/2、Side（左右の差）＝(左−右)/2 に分け、Side だけを
+    //   低め（SIDE_SPLIT より下）は sideLowGain 倍、高めは sideHighGain 倍にしてから、左右に戻す。
+    makeWidth(input, output) {
+      const ctx = this.ctx;
+      const gain = (v) => { const g = ctx.createGain(); g.gain.value = v; return g; };
+      const split = ctx.createChannelSplitter(2);
+      input.connect(split);
+      const halfL = gain(0.5), halfR = gain(0.5), negHalfR = gain(-0.5);
+      split.connect(halfL, 0);
+      split.connect(halfR, 1);
+      split.connect(negHalfR, 1);
+      const mid = gain(1), side = gain(1);
+      halfL.connect(mid); halfR.connect(mid);
+      halfL.connect(side); negHalfR.connect(side);
+      // Mid も Side と同じ分け方を通して、波のずれ（位相）をそろえる
+      const midLo = this.makeSplit('lowpass', SIDE_SPLIT), midHi = this.makeSplit('highpass', SIDE_SPLIT);
+      const sideLo = this.makeSplit('lowpass', SIDE_SPLIT), sideHi = this.makeSplit('highpass', SIDE_SPLIT);
+      mid.connect(midLo.input); mid.connect(midHi.input);
+      side.connect(sideLo.input); side.connect(sideHi.input);
+      const midSum = gain(1), sideSum = gain(1);
+      midLo.output.connect(midSum); midHi.output.connect(midSum);
+      const lo = gain(INTENSITY.normal.sideLow), hi = gain(INTENSITY.normal.sideHigh);
+      sideLo.output.connect(lo).connect(sideSum);
+      sideHi.output.connect(hi).connect(sideSum);
+      this.widths.push({ lo, hi });
+      // 左 = Mid + Side、右 = Mid − Side
+      const negSide = gain(-1);
+      sideSum.connect(negSide);
+      const merge = ctx.createChannelMerger(2);
+      midSum.connect(merge, 0, 0); sideSum.connect(merge, 0, 0);
+      midSum.connect(merge, 0, 1); negSide.connect(merge, 0, 1);
+      merge.connect(output);
     }
 
     // 左右チェック：動画の音を、左だけ → 右だけ と寄せてから真ん中に戻す。かかる秒数を返す
@@ -809,17 +886,25 @@
         for (const c of [this.stereoClock, this.hrtfClock]) c.beatUntil = 0;
       }
 
+      // 動きの強さ：低音の境目と、左右の差の残し方
+      const lv = INTENSITY[s.intensity];
+      for (const f of [...this.bassLow.filters, ...this.bassHigh.filters]) to(f.frequency, lv.bassHz);
+      for (const w of this.widths) { to(w.lo.gain, lv.sideLow); to(w.hi.gain, lv.sideHigh); }
+      // 動かしているあいだ、低音は真ん中の道で流す（動かす道には高い音だけが入る）
+      to(this.bassCenterGain.gain, d);
+
       if (m.kind === 'stereo') {
-        to(this.stereoGain.gain, 1);
+        // 深さの分だけ動かす道に送り、残りは元の音のまま（深さ 0 なら元の音そのもの）
+        to(this.stereoGain.gain, d);
         to(this.hrtfGain.gain, 0);
-        to(this.centerGain.gain, 0);
-        to(this.panAmount.gain, d);
-        to(this.lpAmount.gain, LP_SWING * d);
+        to(this.centerGain.gain, 1 - d);
+        to(this.panAmount.gain, 1);
+        to(this.lpAmount.gain, lv.lpStereo);
         // 耳の時間差（右に来たら左耳を遅らせる）と距離感（後ろで小さく）
-        to(this.stItd.amtL.gain, ITD_STEREO * d);
-        to(this.stItd.amtR.gain, -ITD_STEREO * d);
+        to(this.stItd.amtL.gain, ITD_STEREO);
+        to(this.stItd.amtR.gain, -ITD_STEREO);
         to(this.stDist.gain, 1);
-        to(this.stDistAmount.gain, DIST_STEREO * d); // cos が 1（前）で大きく、−1（後ろ）で小さく
+        to(this.stDistAmount.gain, lv.distStereo); // cos が 1（前）で大きく、−1（後ろ）で小さく
       } else {
         to(this.stereoGain.gain, 0);
         to(this.hrtfGain.gain, HRTF_GAIN * d);
@@ -827,11 +912,10 @@
         to(this.panAmount.gain, 0);
         to(this.lpAmount.gain, 0);
         // z が後ろ（＋）ほど、こもらせる
-        const zGain = -LP_SWING_HRTF;
-        to(this.hrtfZAmount.gain, zGain);
-        to(this.hrtfFilter.frequency, LP_BASE - LP_SWING_HRTF * (this.zDc || 0));
-        // 左右の振れ：立体感 100% で、真横に来たときに片耳だけから聞こえる
-        const k = s.spatial;
+        to(this.hrtfZAmount.gain, -lv.lpHrtf);
+        to(this.hrtfFilter.frequency, LP_BASE - lv.lpHrtf * (this.zDc || 0));
+        // 左右の振れ（HRTF だけでは音楽で左右の差が小さいため、少し足す）
+        const k = lv.spatial;
         to(this.hrtfXAmount.gain, k);
         to(this.hrtfPan.pan, k * (this.xDc || 0));
         // 耳の時間差（立体感の強さに合わせる）。平均の位置（xDc）の分は、遅れの基準に足す
@@ -841,7 +925,7 @@
         to(this.hrtfItd.dL.delayTime, ITD_BASE + ITD_HRTF * k * xDc);
         to(this.hrtfItd.dR.delayTime, ITD_BASE - ITD_HRTF * k * xDc);
         // 距離感：z が後ろ（＋）ほど小さく。前（z = −1）で 1 + a、後ろ（z = +1）で 1 − a
-        const a = DIST_HRTF * k;
+        const a = lv.distHrtf;
         to(this.hrtfDist.gain, 1 - a * zDc);
         to(this.hrtfDistAmount.gain, -a);
       }
@@ -877,6 +961,6 @@
   }
 
   global.OrbitSound = Object.freeze({
-    OrbitEngine, BeatDetector, DEFAULTS, LIMITS, PRESETS, MOTIONS, BEAT_TURNS, BOUNCE, sanitize, withPreset, motionSeries, seriesValue
+    OrbitEngine, BeatDetector, DEFAULTS, LIMITS, PRESETS, MOTIONS, INTENSITY, BEAT_TURNS, BOUNCE, sanitize, withPreset, motionSeries, seriesValue
   });
 })(globalThis);

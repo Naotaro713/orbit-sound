@@ -63,17 +63,45 @@
   const flat = sanitize({ ...DEFAULTS });
 
   try {
-    // 1. 8D：8秒で1周。2秒後は右、6秒後は左に寄る
+    // 1. 8D：8秒で1周。2秒後は右、6秒後は左に寄る（音楽に近い雑音で測る）
     {
-      const [L, R] = await renderWith({ ...flat, orbitDepth: 1, orbitSeconds: 8 }, 8.5, tone(300, 0.3));
+      const [L, R] = await renderWith({ ...flat, orbitDepth: 1, orbitSeconds: 8 }, 8.5, noise(0.3));
       const rightSide = db(rms(R, 1.9, 2.1) / Math.max(rms(L, 1.9, 2.1), 1e-9));
       const leftSide = db(rms(L, 5.9, 6.1) / Math.max(rms(R, 5.9, 6.1), 1e-9));
-      check('8D：2秒後は右に寄る', rightSide > 20, `右が左より ${rightSide.toFixed(1)} dB 大きい`);
-      check('8D：6秒後は左に寄る', leftSide > 20, `左が右より ${leftSide.toFixed(1)} dB 大きい`);
+      check('8D：2秒後は右に寄る', rightSide > 8, `右が左より ${rightSide.toFixed(1)} dB 大きい`);
+      check('8D：6秒後は左に寄る', leftSide > 8, `左が右より ${leftSide.toFixed(1)} dB 大きい`);
+    }
+    // 1b. 強さ：真横での左右差は「おだやか ＜ ふつう ＜ しっかり」。ふつうでも片耳だけにはならない（16dB 以下）
+    {
+      const sideDb = async (motion, intensity, t) => {
+        const [L, R] = await renderWith({ ...flat, motion, orbitDepth: 1, orbitSeconds: 8, intensity }, t + 0.2, noise(0.3));
+        return db(rms(R, t - 0.05, t + 0.05) / rms(L, t - 0.05, t + 0.05));
+      };
+      for (const [motion, label] of [['lr', '左右'], ['circle', '円']]) {
+        const v = {};
+        for (const lv of ['soft', 'normal', 'strong']) v[lv] = await sideDb(motion, lv, 2);
+        check(`強さの順（${label}）`, v.soft < v.normal && v.normal < v.strong, `おだやか ${v.soft.toFixed(1)} ／ ふつう ${v.normal.toFixed(1)} ／ しっかり ${v.strong.toFixed(1)} dB`);
+        check(`ふつうの真横（${label}）：片耳だけにならない`, v.normal >= 8 && v.normal <= 16, `${v.normal.toFixed(1)} dB（目安 8〜16 dB）`);
+      }
+    }
+    // 1c. 低音（60Hz）は、動かしているときも左右に寄らない
+    {
+      for (const lv of ['soft', 'normal', 'strong']) {
+        const [L, R] = await renderWith({ ...flat, orbitDepth: 1, orbitSeconds: 8, intensity: lv }, 2.3, tone(60, 0.3));
+        const d0 = Math.abs(db(rms(R, 1.9, 2.1) / rms(L, 1.9, 2.1)));
+        check(`低音は真ん中（${OrbitSound.INTENSITY[lv].label}）`, d0 < 1.5, `真横に来たときの低音の左右差 ${d0.toFixed(2)} dB`);
+      }
+    }
+    // 1d. 回していても、低音の大きさは変わらない（分けて足し直しても、元の大きさのまま）
+    {
+      const [Lf] = await renderWith(flat, 2, tone(60, 0.3));
+      const [Lm, Rm] = await renderWith({ ...flat, orbitDepth: 1 }, 2, tone(60, 0.3));
+      const ratio = (rms(Lm, 1, 2) + rms(Rm, 1, 2)) / 2 / rms(Lf, 1, 2);
+      check('低音の大きさがそのまま', ratio > 0.9 && ratio < 1.1, `回していないときの ${ratio.toFixed(2)} 倍`);
     }
     // 2. 8D：後ろ（4秒後）では高い音がこもる
     {
-      const [L, R] = await renderWith({ ...flat, orbitDepth: 1, orbitSeconds: 8 }, 8.5, tone(8000, 0.3));
+      const [L, R] = await renderWith({ ...flat, orbitDepth: 1, orbitSeconds: 8 }, 8.5, tone(8000, 0.1)); // リミッターが効かない大きさで測る
       const back = rms(L, 3.95, 4.05) + rms(R, 3.95, 4.05);
       const front = rms(L, 7.95, 8.05) + rms(R, 7.95, 8.05);
       const diff = db(front / back);
@@ -130,22 +158,31 @@
       const left = db(rms(L, 5.95, 6.05) / rms(R, 5.95, 6.05));
       check('円：2秒後は右に寄る', right > 6, `右が左より ${right.toFixed(1)} dB 大きい`);
       check('円：6秒後は左に寄る', left > 6, `左が右より ${left.toFixed(1)} dB 大きい`);
-      const [L2, R2] = await renderWith(st, 8.5, tone(8000, 0.3));
+      const [L2, R2] = await renderWith(st, 8.5, tone(8000, 0.1)); // リミッターが効かない大きさで測る
       const back = rms(L2, 3.95, 4.05) + rms(R2, 3.95, 4.05);
       const front = rms(L2, 7.95, 8.05) + rms(R2, 7.95, 8.05);
       check('円：後ろでは高音がこもる', db(front / back) > 3, `前のほうが ${db(front / back).toFixed(1)} dB 大きい`);
     }
-    // 9b. 立体感の強さ：強めると、真横での左右差がはっきり大きくなる
+    // 9b. 回さないとき（なし）は、曲の元の左右の広がりをそのまま残す
     {
-      const side = async (spatial) => {
-        const [L, R] = await renderWith({ ...flat, motion: 'circle', orbitDepth: 1, orbitSeconds: 8, spatial }, 2.5, noise(0.3));
-        return db(rms(R, 1.95, 2.05) / rms(L, 1.95, 2.05));
+      const stereoSrc = (ctx) => {
+        // 左と右で違う音（曲のステレオ感の代わり）
+        const b = ctx.createBuffer(2, SR * 2, SR);
+        for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = 0.2 * Math.sin(2 * Math.PI * (ch ? 660 : 440) * i / SR); }
+        const s = ctx.createBufferSource(); s.buffer = b; return s;
       };
-      const def = DEFAULTS.spatial;
-      const s0 = await side(0), sd = await side(def), s10 = await side(1);
-      check('立体感 0%：HRTF だけの左右差', s0 > 6, `${s0.toFixed(1)} dB`);
-      check(`立体感 ${Math.round(def * 100)}%（初期値）：左右差がはっきり大きい`, sd > 20 && sd > s0 + 8, `${sd.toFixed(1)} dB（0% より ${(sd - s0).toFixed(1)} dB 大きい）`);
-      check('立体感 100%：さらに大きい', s10 > sd, `${s10.toFixed(1)} dB`);
+      const ctx = new OfflineAudioContext(2, SR * 2, SR);
+      const engine = new OrbitEngine(ctx);
+      engine.output.connect(ctx.destination);
+      engine.apply({ ...flat, enabled: true, orbitDepth: 0 });
+      const s = stereoSrc(ctx); s.connect(engine.input); s.start(0);
+      const buf = await ctx.startRendering();
+      const L = buf.getChannelData(0), R = buf.getChannelData(1);
+      // 左に 440Hz だけ、右に 660Hz だけ残っているか（右の 440Hz の混ざり具合で見る）
+      let c440 = 0;
+      for (let i = SR; i < SR * 2; i++) c440 += R[i] * Math.sin(2 * Math.PI * 440 * i / SR);
+      const leak = Math.abs(c440 / (SR / 2)) / 0.2;
+      check('回さないときは、曲の左右の広がりをそのまま', leak < 0.02 && rms(L, 1, 2) > 0.13, `右への混ざり ${(leak * 100).toFixed(1)}%`);
     }
     // 10. 速さを途中で変えても、アニメーション用の位相と実際の音が合う
     {
@@ -324,14 +361,16 @@
       const { L, R } = await renderBeats({ ...flat, orbitDepth: 1, orbitSeconds: 7, beat: 'sync', beatsPerTurn: 4 }, 7, noise(0.3), 0.05, tick);
       const rs = [];
       for (let t = 4.1; t < 6.6; t += 0.5) rs.push(sideAt(L, R, t));
-      const ok = rs.every((r) => Math.abs(r) < 2 || Math.abs(r) > 15);
+      // 真ん中（左右差 2dB 未満）か、真横（ふつうの強さで 8dB 以上）のどちらか
+      const ok = rs.every((r) => Math.abs(r) < 2 || Math.abs(r) > 8);
       const centers = rs.filter((r) => Math.abs(r) < 2).length;
       check('テンポに合わせる：拍の瞬間は 前・右・後ろ・左 のどれか', ok && centers >= 2 && centers <= 3, `拍ごとの左右差 ${rs.map((r) => r.toFixed(1)).join(' / ')} dB`);
     }
     // 19. 跳ねる：拍の直後に動き、拍の後半は止まっている
     {
       const tick = (e) => { e.beatGrid = grid120; e.scheduleBeats(e.ctx.currentTime, 1.0); };
-      const { L, R } = await renderBeats({ ...flat, orbitDepth: 1, beat: 'bounce', beatsPerTurn: 8 }, 7, noise(0.3), 0.05, tick);
+      // 4拍で1周（1拍で 90 度動く）にして、動いた量を測りやすくする
+      const { L, R } = await renderBeats({ ...flat, orbitDepth: 1, beat: 'bounce', beatsPerTurn: 4 }, 7, noise(0.3), 0.05, tick);
       let holdMax = 0, moveMin = Infinity;
       for (let tb = 4.1; tb < 6.1; tb += 0.5) {
         const mid = sideAt(L, R, tb + 0.22), late = sideAt(L, R, tb + 0.46);
