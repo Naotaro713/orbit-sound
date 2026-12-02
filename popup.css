@@ -21,6 +21,9 @@ body[data-tone="spedup"] { --tone-accent: #E06A8A; --tone-bg: #FCE8EE; --glow1: 
 body[data-tone="bass"]   { --tone-accent: #5FA352; --tone-bg: #E6F4E1; --glow1: #ADDB9F; --glow2: #DDF0C2; }
 body[data-tone="hall"]   { --tone-accent: #B08B47; --tone-bg: #F4EDDF; --glow1: #E6CB98; --glow2: #F3E2C4; }
 body[data-tone="custom"] { --tone-accent: #C99A12; --tone-bg: #FFF5D1; --glow1: #FFE08A; --glow2: #FFF0B8; }
+/* 映画モード：映画館の座席の赤／ライブの照明の橙（紫は使わない） */
+body[data-tone="movie"]  { --tone-accent: #C8483A; --tone-bg: #FBE7E3; --glow1: #F7A99C; --glow2: #FFD3BE; }
+body[data-tone="live"]   { --tone-accent: #D9771C; --tone-bg: #FDEEDD; --glow1: #FFC27F; --glow2: #FFE2A8; }
 body.off { --tone-accent: #9A9AA0; --tone-bg: #EFEFF1; --glow1: #D6D6DC; --glow2: #E6E6EA; }
 
 * { box-sizing: border-box; }
@@ -65,6 +68,25 @@ button { font: inherit; color: inherit; }
 /* ---------- 見出し ---------- */
 .top { display: flex; align-items: center; justify-content: space-between; height: 26px; margin-bottom: 10px; }
 h1 { font-size: 15px; font-weight: 700; margin: 0; letter-spacing: -.01em; }
+/* 画面には出さず、読み上げにだけ使う */
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* 音楽／映画の切り替え（見出しの位置に置く、いちばん大きな切り替え） */
+.scenes {
+  display: flex; position: relative; padding: 2px; border-radius: 99px;
+  background: rgba(255, 255, 255, .45);
+  box-shadow: inset 0 0 0 .5px rgba(60, 60, 67, .12);
+}
+.scenes button {
+  position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 5px;
+  border: 0; background: transparent; border-radius: 99px; padding: 3px 12px 3px 10px;
+  font-size: 13px; font-weight: 600; color: var(--sub); cursor: pointer; white-space: nowrap;
+  transition: color .25s;
+}
+.scenes button svg { width: 14px; height: 14px; display: block; }
+.scenes button:hover { color: var(--ink); }
+.scenes button[aria-checked="true"] { color: var(--tone-accent); }
+.scenes .thumb { border-radius: 99px; }
 /* 状態（小さなガラスの札＋色の点） */
 .chip {
   display: inline-flex; align-items: center; gap: 6px;
@@ -167,6 +189,15 @@ h1 { font-size: 15px; font-weight: 700; margin: 0; letter-spacing: -.01em; }
 /* 選んだ文字は太くせず色だけ少し濃く（太くすると幅が変わり、つまみと合わなくなるため） */
 .tones button[aria-checked="true"] { color: #000; }
 .tones .thumb { border-radius: 9px; }
+
+/* 映画モードの種類：名前と、ひとことの説明の2行 */
+.ctypes { margin-top: 0; }
+.ctypes button { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 4px; }
+.ctypes button b { font-size: 13px; font-weight: 600; }
+.ctypes button small { font-size: 11px; color: var(--sub); }
+.ctypes button[aria-checked="true"] b { color: var(--tone-accent); }
+
+.sheet-note { margin: 2px 6px 6px; color: var(--sub); font-size: 12px; line-height: 1.5; }
 
 /* ---------- スライダー（Apple の Slider の形） ---------- */
 .field {

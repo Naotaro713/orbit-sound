@@ -76,7 +76,11 @@
     reverb: 0,         // リバーブ量 0〜1
     roomSize: 2.5,     // 残響の長さ（秒）
     beat: 'off',       // Beat Sync：'off'｜'sync'（テンポに合わせて回る）｜'bounce'（拍ごとに跳ねて進む）
-    beatsPerTurn: 8    // Beat Sync のとき、何拍で頭のまわりを1周するか（BEAT_TURNS のどれか）
+    beatsPerTurn: 8,   // Beat Sync のとき、何拍で頭のまわりを1周するか（BEAT_TURNS のどれか）
+    scene: 'music',    // 'music'（音楽：8D・音色・拍）｜'movie'（映画モード）
+    cinemaType: 'movie', // 映画モードの種類：'movie'（映画）｜'live'（ライブ）
+    cinemaBass: 0.6,   // 映画モードの重低音 0〜1
+    cinemaSpace: 0.5   // 映画モードの広がり 0〜1（小劇場〜映画館〜大ホール）
   });
 
   // 動きの強さ（0.6.0〜）。強すぎると片耳だけの時間ができて疲れるので、自然な聞こえ方に近づける。
@@ -92,6 +96,16 @@
     strong: { label: 'しっかり', bassHz: 140, sideLow: 0.65, sideHigh: 0.88, spatial: 0.95, lpStereo: 7000, lpHrtf: 6000, distStereo: 0.12, distHrtf: 0.18 }
   });
 
+  // 映画モードの種類（0.7.0〜）。仕組みは同じで、味付けを変える（docs/movie-mode-requirements.md）
+  //   peakHz   ：重低音の山の高さ（映画は地響き・爆発、ライブはキック・ベース）
+  //   rtScale  ：響きの長さの倍率（ライブ会場は映画館より響く）
+  //   midSend  ：真ん中の音（セリフ・歌）を響かせる量。映画はほとんど響かせない
+  //   sideSend ：左右の差の音（効果音・環境音・音楽）を響かせる量
+  const CINEMA_TYPES = Object.freeze({
+    movie: { label: '映画', peakHz: 40, rtScale: 1.0, midSend: 0.05, sideSend: 0.5 },
+    live:  { label: 'ライブ', peakHz: 70, rtScale: 1.5, midSend: 0.45, sideSend: 0.5 }
+  });
+
   const BEAT_MODES = ['off', 'sync', 'bounce'];
   const BEAT_TURNS = [1, 2, 4, 8, 16];
 
@@ -104,7 +118,9 @@
     bass: [0, 12],
     clarity: [-6, 10],
     reverb: [0, 1],
-    roomSize: [0.5, 6]
+    roomSize: [0.5, 6],
+    cinemaBass: [0, 1],
+    cinemaSpace: [0, 1]
   });
 
   // プリセット（音量・回転の種類はユーザーの設定を残すため含めない）
@@ -135,6 +151,8 @@
     }
     out.intensity = Object.prototype.hasOwnProperty.call(INTENSITY, src.intensity) ? src.intensity : DEFAULTS.intensity;
     out.beat = BEAT_MODES.includes(src.beat) ? src.beat : DEFAULTS.beat;
+    out.scene = src.scene === 'movie' ? 'movie' : 'music';
+    out.cinemaType = Object.prototype.hasOwnProperty.call(CINEMA_TYPES, src.cinemaType) ? src.cinemaType : DEFAULTS.cinemaType;
     out.beatsPerTurn = BEAT_TURNS.includes(src.beatsPerTurn) ? src.beatsPerTurn : DEFAULTS.beatsPerTurn;
     return out;
   }
@@ -426,6 +444,213 @@
     }
   }
 
+  // ---------- 共通の部品 ----------
+  // 音を低い音・高い音に分ける部品（2つ重ねて急な分け方にする。低い音と高い音を足すと元の大きさに戻る：Linkwitz-Riley）
+  // Web Audio の lowpass / highpass の Q は dB で指定する。−3.01dB（＝0.707）で山のない形（Butterworth）になる
+  function makeSplit(ctx, type, freq) {
+    const a = ctx.createBiquadFilter(), b = ctx.createBiquadFilter();
+    for (const f of [a, b]) { f.type = type; f.frequency.value = freq; f.Q.value = -3.0103; }
+    a.connect(b);
+    return { input: a, output: b, filters: [a, b] };
+  }
+
+  // 左右の差を控えめにする部品：input（ステレオ）→ output。返す { lo, hi } の gain で、残す割合を変える
+  //   Mid（両耳に共通）＝(左＋右)/2、Side（左右の差）＝(左−右)/2 に分け、Side だけを
+  //   低め（SIDE_SPLIT より下）は lo 倍、高めは hi 倍にしてから、左右に戻す。
+  //   Mid も同じ分け方を通して、波のずれ（位相）をそろえる（そろえないと、片側だけの音が反対の耳に漏れる）
+  function makeWidthNodes(ctx, input, output, loValue, hiValue) {
+    const gain = (v) => { const g = ctx.createGain(); g.gain.value = v; return g; };
+    const split = ctx.createChannelSplitter(2);
+    input.connect(split);
+    const halfL = gain(0.5), halfR = gain(0.5), negHalfR = gain(-0.5);
+    split.connect(halfL, 0);
+    split.connect(halfR, 1);
+    split.connect(negHalfR, 1);
+    const mid = gain(1), side = gain(1);
+    halfL.connect(mid); halfR.connect(mid);
+    halfL.connect(side); negHalfR.connect(side);
+    const midLo = makeSplit(ctx, 'lowpass', SIDE_SPLIT), midHi = makeSplit(ctx, 'highpass', SIDE_SPLIT);
+    const sideLo = makeSplit(ctx, 'lowpass', SIDE_SPLIT), sideHi = makeSplit(ctx, 'highpass', SIDE_SPLIT);
+    mid.connect(midLo.input); mid.connect(midHi.input);
+    side.connect(sideLo.input); side.connect(sideHi.input);
+    const midSum = gain(1), sideSum = gain(1);
+    midLo.output.connect(midSum); midHi.output.connect(midSum);
+    const lo = gain(loValue), hi = gain(hiValue);
+    sideLo.output.connect(lo).connect(sideSum);
+    sideHi.output.connect(hi).connect(sideSum);
+    // 左 = Mid + Side、右 = Mid − Side
+    const negSide = gain(-1);
+    sideSum.connect(negSide);
+    const merge = ctx.createChannelMerger(2);
+    midSum.connect(merge, 0, 0); sideSum.connect(merge, 0, 0);
+    midSum.connect(merge, 0, 1); negSide.connect(merge, 0, 1);
+    merge.connect(output);
+    return { lo, hi };
+  }
+
+  // ---------- 映画モード（0.7.0〜） ----------
+  // 音楽用の仕組みとは別の、映画用の音の流れ。docs/movie-mode-requirements.md の 4章の設計どおり。
+  //
+  //   入力 ─┬─ 低い音（〜120Hz）→ まとめて真ん中 → 山を足す → 持ち上げ → 低音だけ圧縮 ─┬→ 合わせる
+  //         │                                                         └→ 倍音（小さなヘッドホン用）┘
+  //         └─ 高い音 ─┬→ 左右の差を自然な幅に（セリフ＝真ん中の音はそのまま）──────────────→ 合わせる
+  //                    ├→ 初期反射（真ん中の音を、左右の耳で違う遅れで少し返す：頭の外に出る）→ 合わせる
+  //                    └→ 響き（Side を主に、Mid は少し）→ 遅らせる → 後ろの仮想スピーカー（±110°）→ 合わせる
+  //
+  //   ※ 前方にも HRTF の仮想スピーカー（±30°）を置く案は試したが、使わない。
+  //     左右のスピーカーの音が耳で干渉して声の帯域が最大 9dB へこみ、それを直す音色補正を入れると、
+  //     今度は片側だけの音が反対の耳から大きく聞こえた（docs/movie-mode-requirements.md の 9章）
+  const CINEMA_SPLIT = 120;          // これより低い音を、重低音として真ん中で扱う（Hz）
+  const CINEMA_PREDELAY = 0.022;     // 響きが出始めるまでの間（秒）。HRTF の遅れ（約 6.6ms）と足して 20〜40ms に入る
+  const HRTF_LATENCY = 0.0066;       // Chrome の HRTF が音を遅らせる時間（実測：近い耳で 292 サンプル / 44.1kHz）
+  const COMP_LATENCY = 0.006;        // DynamicsCompressor の先読みの遅れ（実測：264 サンプル / 44.1kHz）
+  // 広がり 0〜1 → 響きの長さ（秒）：0 で 0.6、0.5 で 1.2（映画館）、1 で 2.2（大ホール）
+  const cinemaRt = (space) => (space <= 0.5 ? 0.6 + 1.2 * space : 1.2 + 2.0 * (space - 0.5));
+
+  class CinemaChain {
+    constructor(ctx) {
+      this.ctx = ctx;
+      const gain = (v = 1) => { const g = ctx.createGain(); g.gain.value = v; return g; };
+      const split = (type, f) => {
+        const a = ctx.createBiquadFilter(), b = ctx.createBiquadFilter();
+        for (const x of [a, b]) { x.type = type; x.frequency.value = f; x.Q.value = -3.0103; }
+        a.connect(b);
+        return { input: a, output: b };
+      };
+      const mono = () => { const g = gain(1); g.channelCount = 1; g.channelCountMode = 'explicit'; g.channelInterpretation = 'speakers'; return g; };
+      const speaker = (deg) => {
+        const p = ctx.createPanner();
+        p.panningModel = 'HRTF'; p.distanceModel = 'inverse'; p.refDistance = 1; p.rolloffFactor = 0;
+        const a = deg * Math.PI / 180;
+        p.positionX.value = Math.sin(a); p.positionY.value = 0; p.positionZ.value = -Math.cos(a);
+        return p;
+      };
+
+      this.input = gain(1);
+      this.bus = gain(1);       // 両耳の音を合わせる所
+      this.output = gain(1);    // 全体の大きさの調整（そのままと同じくらいの大きさにそろえる）
+      this.bus.connect(this.output);
+
+      // --- 重低音：左右をまとめて真ん中に ---
+      const low = split('lowpass', CINEMA_SPLIT), high = split('highpass', CINEMA_SPLIT);
+      this.input.connect(low.input);
+      this.input.connect(high.input);
+      const lowMono = mono();
+      low.output.connect(lowMono);
+      this.bassPeak = ctx.createBiquadFilter();
+      this.bassPeak.type = 'peaking'; this.bassPeak.frequency.value = 40; this.bassPeak.Q.value = 1; this.bassPeak.gain.value = 0;
+      this.bassBoost = gain(1);
+      // 低音だけを圧縮：爆発が来ても、ほかの音（セリフ）は揺れない
+      this.bassComp = ctx.createDynamicsCompressor();
+      this.bassComp.threshold.value = -10; this.bassComp.knee.value = 0; this.bassComp.ratio.value = 6;
+      this.bassComp.attack.value = 0.01; this.bassComp.release.value = 0.25;
+      // 圧縮の部品が自動で持ち上げる分（makeup gain）を打ち消す
+      const outAt0dB = Math.pow(10, (-10 * (1 - 1 / 6)) / 20);
+      const bassTrim = gain(1 / Math.pow(1 / outAt0dB, 0.6));
+      // 高い音は HRTF を通って約 6.6ms 遅れる。低音は圧縮で 6ms 遅れるので、差の分だけそろえる
+      const bassAlign = ctx.createDelay(0.01);
+      bassAlign.delayTime.value = HRTF_LATENCY - COMP_LATENCY;
+      lowMono.connect(this.bassPeak).connect(this.bassBoost).connect(this.bassComp).connect(bassTrim).connect(bassAlign).connect(this.bus);
+      // 倍音：小さなヘッドホンでは 40〜60Hz が鳴りにくいので、2倍・3倍の高さの音を少し足して「低音がある」と感じさせる
+      this.harmPre = gain(8);
+      const shaper = ctx.createWaveShaper();
+      const curve = new Float32Array(1024);
+      for (let i = 0; i < curve.length; i++) { const x = (i / (curve.length - 1)) * 2 - 1; curve[i] = Math.tanh(2 * x + 0.4) - Math.tanh(0.4); }
+      shaper.curve = curve;
+      const harmHp = split('highpass', 90), harmLp = ctx.createBiquadFilter();
+      harmLp.type = 'lowpass'; harmLp.frequency.value = 400;
+      this.harmMix = gain(0);
+      bassAlign.connect(this.harmPre).connect(shaper).connect(harmHp.input);
+      harmHp.output.connect(harmLp).connect(this.harmMix).connect(this.bus);
+
+      // --- 高い音：Mid（真ん中＝セリフ・主役）と Side（左右の差＝効果音・環境音・音楽の広がり）に分ける ---
+      const hs = ctx.createChannelSplitter(2);
+      high.output.connect(hs);
+      const halfL = gain(0.5), halfR = gain(0.5), negHalfR = gain(-0.5);
+      hs.connect(halfL, 0); hs.connect(halfR, 1); hs.connect(negHalfR, 1);
+      const mid = gain(1), side = gain(1);
+      halfL.connect(mid); halfR.connect(mid); halfL.connect(side); negHalfR.connect(side);
+
+      // 前方：真ん中の音（セリフ）はそのまま、左右の差だけを自然な幅にする（実際のスピーカーで聴くときと同じく、
+      // 片側の音も反対の耳に少し届く）。低音・響きの道と合わせるため、HRTF の遅れの分だけ遅らせる
+      const front = ctx.createDelay(0.01);
+      front.delayTime.value = HRTF_LATENCY;
+      this.width = makeWidthNodes(ctx, high.output, front, 0.45, 0.7);
+      front.connect(this.bus);
+
+      // --- 初期反射：真ん中の音を、左右の耳で違う遅れ・大きさで少し返す（音が頭の外に出る）---
+      const er = ctx.createChannelMerger(2);
+      this.erGain = gain(1);
+      const taps = [[[0.021, 0.18], [0.027, 0.14], [0.031, 0.12], [0.036, 0.09]], [[0.023, 0.17], [0.025, 0.14], [0.033, 0.12], [0.038, 0.09]]];
+      taps.forEach((list, ch) => list.forEach(([t, g]) => {
+        const d = ctx.createDelay(0.1); d.delayTime.value = t + HRTF_LATENCY;
+        const gg = gain(g);
+        mid.connect(d).connect(gg).connect(er, 0, ch);
+      }));
+      const erHp = split('highpass', 300);
+      er.connect(this.erGain).connect(erHp.input);
+      erHp.output.connect(this.bus);
+
+      // --- 響き：Side を主に、Mid は少しだけ。遅らせてから、後ろの仮想スピーカーへ ---
+      this.midSend = gain(CINEMA_TYPES.movie.midSend);
+      this.sideSend = gain(CINEMA_TYPES.movie.sideSend);
+      const sendBus = gain(1);
+      mid.connect(this.midSend).connect(sendBus);
+      side.connect(this.sideSend).connect(sendBus);
+      const revHp = split('highpass', 250);   // 響きで低音がもこもこしないように
+      const pre = ctx.createDelay(0.1);
+      pre.delayTime.value = CINEMA_PREDELAY;
+      this.convolver = ctx.createConvolver();
+      const damp = ctx.createBiquadFilter();  // 響きの高い音は早く消える（自然な部屋）
+      damp.type = 'lowpass'; damp.frequency.value = 7000; damp.Q.value = -3.0103;
+      sendBus.connect(revHp.input);
+      revHp.output.connect(pre).connect(this.convolver).connect(damp);
+      const rs = ctx.createChannelSplitter(2);
+      damp.connect(rs);
+      const rl = speaker(-110), rr = speaker(110);
+      rs.connect(rl, 0); rs.connect(rr, 1);
+      // ConvolverNode は響きの型の大きさを自動でそろえて小さくする（normalize）ので、その分を戻す（テストで調整）
+      this.wet = gain(5);
+      rl.connect(this.wet); rr.connect(this.wet);
+      this.wet.connect(this.bus);
+
+      this.currentRt = null;
+    }
+
+    // 響きの型：両耳で違う雑音を、残響時間 rt 秒で 60dB 小さくなるよう指数で減らす
+    makeImpulse(rt) {
+      const rate = this.ctx.sampleRate;
+      const length = Math.max(1, Math.floor(rate * Math.min(4, rt * 1.2)));
+      const buffer = this.ctx.createBuffer(2, length, rate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buffer.getChannelData(ch);
+        for (let i = 0; i < length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-6.9078 * (i / rate) / rt);
+      }
+      return buffer;
+    }
+
+    apply(s, to) {
+      const type = CINEMA_TYPES[s.cinemaType];
+      const b = s.cinemaBass, sp = s.cinemaSpace;
+      // 重低音：0% で ±0dB、60% で約 +9dB、100% で約 +14dB（山の分を含む）。山（映画 40Hz／ライブ 70Hz）を少し足す
+      to(this.bassBoost.gain, Math.pow(10, (11 * b) / 20));
+      this.bassPeak.frequency.setTargetAtTime(type.peakHz, this.ctx.currentTime, 0.06);
+      to(this.bassPeak.gain, 5 * b);
+      to(this.harmMix.gain, 0.35 * b);
+      // 響き：長さと量
+      const rt = cinemaRt(sp) * type.rtScale;
+      if (this.currentRt === null || Math.abs(this.currentRt - rt) > 0.05) {
+        this.currentRt = rt;
+        this.convolver.buffer = this.makeImpulse(rt);
+      }
+      // 前方の幅：広がりを大きくすると、左右の差を少し多く残す（片側の音の左右差 約8〜13dB）
+      to(this.width.lo.gain, 0.4 + 0.15 * sp);
+      to(this.width.hi.gain, 0.6 + 0.2 * sp);
+      to(this.midSend.gain, type.midSend * (0.6 + 0.8 * sp));
+      to(this.sideSend.gain, type.sideSend * (0.6 + 0.8 * sp));
+    }
+  }
+
   class OrbitEngine {
     constructor(ctx) {
       this.ctx = ctx;
@@ -577,7 +802,17 @@
       // 左右チェック用（ふだんは真ん中のまま、何もしない）
       this.probePan = ctx.createStereoPanner();
       this.probePan.pan.value = 0;
-      this.mix.connect(this.probePan);
+      // 音楽の流れと映画の流れ。scene で、どちらかを聞こえるようにする（切り替えは 0.06 秒で滑らかに）
+      this.musicGate = ctx.createGain();
+      this.mix.connect(this.musicGate).connect(this.probePan);
+      // 使っていない流れはつながない（両方を常に動かすと、計算の負担が約2倍になる）。
+      // 切り替えのときは両方をつなぎ、滑らかに入れ替わったあと（0.35 秒後）に、使わない方を外す
+      this.cinema = new CinemaChain(ctx);
+      this.routes = { music: true, cinema: false };
+      this.routeTimer = null;
+      this.cinemaGate = ctx.createGain();
+      this.cinemaGate.gain.value = 0;
+      this.cinema.output.connect(this.cinemaGate).connect(this.probePan);
 
       this.volume = ctx.createGain();
 
@@ -641,48 +876,33 @@
       return { input: split, output: merge, dL, dR, amtL, amtR };
     }
 
-    // 音を低い音・高い音に分ける部品（2つ重ねて急な分け方にする。低い音と高い音を足すと元の大きさに戻る）
-    makeSplit(type, freq) {
-      const a = this.ctx.createBiquadFilter(), b = this.ctx.createBiquadFilter();
-      // Web Audio の lowpass / highpass の Q は dB で指定する。−3.01dB（＝0.707）で山のない形（Butterworth）になる
-      for (const f of [a, b]) { f.type = type; f.frequency.value = freq; f.Q.value = -3.0103; }
-      a.connect(b);
-      return { input: a, output: b, filters: [a, b] };
+    // 音楽（music）と映画（cinema）の流れのつなぎ替え。使う方はすぐつなぎ、使わない方は 0.35 秒後に外す
+    setRoute(want) {
+      const nodes = { music: this.bassFilter, cinema: this.cinema.input };
+      const plug = (name, on) => {
+        if (this.routes[name] === on) return;
+        this.routes[name] = on;
+        if (on) this.input.connect(nodes[name]);
+        else { try { this.input.disconnect(nodes[name]); } catch (_) {} }
+      };
+      plug(want, true);
+      clearTimeout(this.routeTimer);
+      const other = want === 'music' ? 'cinema' : 'music';
+      if (this.routes[other]) {
+        this.routeTimer = setTimeout(() => {
+          if (this.settings.scene === (want === 'cinema' ? 'movie' : 'music')) plug(other, false);
+        }, 350);
+      }
     }
 
-    // 左右の差を控えめにする部品：input（ステレオ）→ output
-    //   Mid（両耳に共通）＝(左＋右)/2、Side（左右の差）＝(左−右)/2 に分け、Side だけを
-    //   低め（SIDE_SPLIT より下）は sideLowGain 倍、高めは sideHighGain 倍にしてから、左右に戻す。
+    // 音を低い音・高い音に分ける部品（共通の makeSplit を使う）
+    makeSplit(type, freq) {
+      return makeSplit(this.ctx, type, freq);
+    }
+
+    // 左右の差を控えめにする部品（共通の makeWidthNodes を使う）。残す割合は「強さ」（INTENSITY）で変える
     makeWidth(input, output) {
-      const ctx = this.ctx;
-      const gain = (v) => { const g = ctx.createGain(); g.gain.value = v; return g; };
-      const split = ctx.createChannelSplitter(2);
-      input.connect(split);
-      const halfL = gain(0.5), halfR = gain(0.5), negHalfR = gain(-0.5);
-      split.connect(halfL, 0);
-      split.connect(halfR, 1);
-      split.connect(negHalfR, 1);
-      const mid = gain(1), side = gain(1);
-      halfL.connect(mid); halfR.connect(mid);
-      halfL.connect(side); negHalfR.connect(side);
-      // Mid も Side と同じ分け方を通して、波のずれ（位相）をそろえる
-      const midLo = this.makeSplit('lowpass', SIDE_SPLIT), midHi = this.makeSplit('highpass', SIDE_SPLIT);
-      const sideLo = this.makeSplit('lowpass', SIDE_SPLIT), sideHi = this.makeSplit('highpass', SIDE_SPLIT);
-      mid.connect(midLo.input); mid.connect(midHi.input);
-      side.connect(sideLo.input); side.connect(sideHi.input);
-      const midSum = gain(1), sideSum = gain(1);
-      midLo.output.connect(midSum); midHi.output.connect(midSum);
-      const lo = gain(INTENSITY.normal.sideLow), hi = gain(INTENSITY.normal.sideHigh);
-      sideLo.output.connect(lo).connect(sideSum);
-      sideHi.output.connect(hi).connect(sideSum);
-      this.widths.push({ lo, hi });
-      // 左 = Mid + Side、右 = Mid − Side
-      const negSide = gain(-1);
-      sideSum.connect(negSide);
-      const merge = ctx.createChannelMerger(2);
-      midSum.connect(merge, 0, 0); sideSum.connect(merge, 0, 0);
-      midSum.connect(merge, 0, 1); negSide.connect(merge, 0, 1);
-      merge.connect(output);
+      this.widths.push(makeWidthNodes(this.ctx, input, output, INTENSITY.normal.sideLow, INTENSITY.normal.sideHigh));
     }
 
     // 左右チェック：動画の音を、左だけ → 右だけ と寄せてから真ん中に戻す。かかる秒数を返す
@@ -800,7 +1020,7 @@
     // ページ側から 10 ミリ秒ごとに呼ぶ：音を聞いて拍を探し、少し先までの回転を拍に合わせて予約する
     beatTick() {
       const s = this.settings;
-      if (s.beat === 'off' || s.orbitDepth === 0) return;
+      if (s.beat === 'off' || s.orbitDepth === 0 || s.scene === 'movie') return;
       const now = this.ctx.currentTime;
       // 前回から新しく届いた分だけを渡す（初回は1回ぶんの長さ）
       const sr = this.ctx.sampleRate;
@@ -930,6 +1150,13 @@
         to(this.hrtfDistAmount.gain, -a);
       }
 
+      // 音楽／映画の切り替え
+      const movie = s.scene === 'movie';
+      this.setRoute(movie ? 'cinema' : 'music');
+      to(this.musicGate.gain, movie ? 0 : 1);
+      to(this.cinemaGate.gain, movie ? 1 : 0);
+      this.cinema.apply(s, to);
+
       // 回っているときは、うっすら部屋の響きを足す（リバーブ量が多いときは、その分少なく）
       const wetLevel = Math.min(1, s.reverb + AMBIENCE * d * (1 - s.reverb));
       to(this.dry.gain, 1 - 0.35 * wetLevel);
@@ -961,6 +1188,6 @@
   }
 
   global.OrbitSound = Object.freeze({
-    OrbitEngine, BeatDetector, DEFAULTS, LIMITS, PRESETS, MOTIONS, INTENSITY, BEAT_TURNS, BOUNCE, sanitize, withPreset, motionSeries, seriesValue
+    OrbitEngine, BeatDetector, DEFAULTS, LIMITS, PRESETS, MOTIONS, INTENSITY, CINEMA_TYPES, BEAT_TURNS, BOUNCE, sanitize, withPreset, motionSeries, seriesValue
   });
 })(globalThis);

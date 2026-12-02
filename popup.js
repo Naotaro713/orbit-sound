@@ -1,7 +1,7 @@
 // Orbit Sound — ポップアップ画面（A. ステージ × 淡いパステル）
 (() => {
   'use strict';
-  const { PRESETS, DEFAULTS, MOTIONS, INTENSITY, BOUNCE, sanitize } = globalThis.OrbitSound;
+  const { PRESETS, DEFAULTS, MOTIONS, INTENSITY, BOUNCE, CINEMA_TYPES, sanitize } = globalThis.OrbitSound;
 
   // 確認用ページ（tests/popup-preview.html）から開かれたときは、偽物の拡張機能につなぐ。
   // 本物のポップアップでは window.parent === window なので、常に chrome.tabs を使う。
@@ -37,6 +37,22 @@
   // 拍に合わせるとき、回転の速さのスライダーは「何拍で1周」を選ぶ。右ほど速い（少ない拍で1周）
   const TURN_ORDER = [16, 8, 4, 2, 1];
 
+  // いちばん上の切り替え：音楽／映画
+  const SCENE_ORDER = ['music', 'movie'];
+  const SCENE_LABEL = { music: '音楽', movie: '映画' };
+  const SCENE_TITLE = { music: '8D 回転・音色・拍（いままでの使い方）', movie: '重低音とホールの響き。回転はしない' };
+  // 映画モードの種類
+  const CTYPE_ORDER = ['movie', 'live'];
+  const CTYPE_LABEL = { movie: '映画', live: 'ライブ' };
+  const CTYPE_SUB = { movie: 'セリフ重視・深い低音', live: '会場の響き・厚い低音' };
+  const CTYPE_TITLE = {
+    movie: '映画・ドラマ・アニメ向け。セリフは真ん中のまま、低音を深く、響きは控えめに',
+    live: 'ライブ・MV 向け。会場の響きを多めに、低音は少し上の厚みを出す'
+  };
+  // 広がりの目安（左・真ん中・右）
+  const SPACE_NAMES = { movie: ['小劇場', '映画館', '大ホール'], live: ['小ホール', 'ホール', 'アリーナ'] };
+  const spaceName = (s) => SPACE_NAMES[s.cinemaType][s.cinemaSpace < 0.34 ? 0 : s.cinemaSpace < 0.67 ? 1 : 2];
+
   const STATUS = {
     'off':         ['off',    'オフ',               ''],
     'active':      ['active', '効いています',        ''],
@@ -67,8 +83,11 @@
     bass: (v) => `+${v.toFixed(1)} dB`,
     clarity: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`,
     reverb: (v) => `${Math.round(v * 100)}%`,
-    roomSize: (v) => `${v.toFixed(1)} 秒`
+    roomSize: (v) => `${v.toFixed(1)} 秒`,
+    cinemaBass: (v) => `${Math.round(v * 100)}%`,
+    cinemaSpace: () => spaceName(settings)
   };
+  const MOVIE_SLIDERS = ['cinemaBass', 'cinemaSpace'];
   const SHEET_SLIDERS = ['orbitDepth', 'speed', 'bass', 'clarity', 'reverb', 'roomSize'];
 
   const toneOf = (s) => (TONE_ORDER.includes(s.preset) ? s.preset : 'custom');
@@ -152,8 +171,55 @@
     thumb.style.height = `${sel.offsetHeight}px`;
     thumb.style.transform = `translate(${sel.offsetLeft}px, ${sel.offsetTop}px)`;
   }
-  const SEGMENTS = ['motions', 'tones', 'levels', 'beats'];
+  const SEGMENTS = ['scenes', 'motions', 'tones', 'levels', 'beats', 'ctypes'];
   function moveThumbs() { for (const id of SEGMENTS) moveThumb($(id)); }
+
+  // 線の小さな絵：音楽は音符、映画はスクリーン
+  function sceneIcon(name) {
+    const svg = svgEl('svg', { viewBox: '0 0 14 14', 'aria-hidden': 'true' });
+    const line = { fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+    if (name === 'music') {
+      svg.appendChild(svgEl('path', { ...line, d: 'M5.5 10.5V2.8l6-1.3v7.4' }));
+      svg.appendChild(svgEl('ellipse', { cx: 3.9, cy: 10.6, rx: 1.8, ry: 1.5, fill: 'currentColor' }));
+      svg.appendChild(svgEl('ellipse', { cx: 9.9, cy: 9.2, rx: 1.8, ry: 1.5, fill: 'currentColor' }));
+    } else {
+      svg.appendChild(svgEl('rect', { ...line, x: 1.2, y: 2.2, width: 11.6, height: 7.6, rx: 1.6 }));
+      svg.appendChild(svgEl('path', { ...line, d: 'M4.5 12.3h5' }));
+      svg.appendChild(svgEl('path', { d: 'M5.8 4.4v3.2l2.8-1.6z', fill: 'currentColor' }));
+    }
+    return svg;
+  }
+  function buildScenes() {
+    const box = $('scenes');
+    addThumb(box);
+    for (const name of SCENE_ORDER) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.dataset.scene = name;
+      b.title = SCENE_TITLE[name];
+      b.appendChild(sceneIcon(name));
+      b.appendChild(document.createTextNode(SCENE_LABEL[name]));
+      b.addEventListener('click', () => update({ ...settings, scene: name, enabled: true }));
+      box.appendChild(b);
+    }
+  }
+  function buildCtypes() {
+    const box = $('ctypes');
+    addThumb(box);
+    for (const name of CTYPE_ORDER) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.dataset.ctype = name;
+      b.title = CTYPE_TITLE[name];
+      const nm = document.createElement('b'); nm.textContent = CTYPE_LABEL[name];
+      const sub = document.createElement('small'); sub.textContent = CTYPE_SUB[name];
+      b.append(nm, sub);
+      b.addEventListener('click', () => update({ ...settings, cinemaType: name, enabled: true }));
+      box.appendChild(b);
+    }
+  }
   // 開いた直後は滑らせずに置き、設定を読み込んだあとの操作から滑らせる
   function enableSlide() {
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -250,15 +316,32 @@
     const on = settings.enabled;
     const tone = toneOf(settings);
     const motion = motionOf(settings);
+    const movie = settings.scene === 'movie';
 
-    // 音色の色は body に付けて、面・ボタン・スライダーをまとめて変える
-    document.body.dataset.tone = tone;
+    // 音色の色は body に付けて、面・ボタン・スライダーをまとめて変える（映画モードは種類の色）
+    document.body.dataset.tone = movie ? settings.cinemaType : tone;
+    document.body.dataset.scene = settings.scene;
     document.body.classList.toggle('off', !on);
     accent = getComputedStyle(document.body).getPropertyValue('--tone-accent').trim() || '#6E8FD6';
     $('power').setAttribute('aria-pressed', String(on));
     $('power').setAttribute('aria-label', on ? '効果をオフにする' : '効果をオンにする');
-    $('tone-name').textContent = TONE_TITLE[tone];
+    $('tone-name').textContent = movie ? `${CTYPE_LABEL[settings.cinemaType]}・${spaceName(settings)}` : TONE_TITLE[tone];
     $('stage-sub').hidden = on; // 説明はオフのときの「頭をタップで始める」だけ
+
+    // 見せる段の切り替え。「詳しい調整」のボタンは、見えている方の最後の段へ移す
+    const panelChanged = $('movie-panel').hidden === movie;
+    $('music-panel').hidden = movie;
+    $('movie-panel').hidden = !movie;
+    $('sheet-music').hidden = movie;
+    $('sheet-movie-note').hidden = !movie;
+    const home = $(movie ? 'movie-sliders' : 'music-sliders');
+    if ($('open-sheet').parentNode !== home) home.appendChild($('open-sheet'));
+    for (const b of $('scenes').querySelectorAll('button')) {
+      b.setAttribute('aria-checked', String(b.dataset.scene === settings.scene));
+    }
+    for (const b of $('ctypes').querySelectorAll('button')) {
+      b.setAttribute('aria-checked', String(b.dataset.ctype === settings.cinemaType));
+    }
 
     for (const b of $('motions').querySelectorAll('button')) {
       b.setAttribute('aria-checked', String(b.dataset.motion === motion));
@@ -272,11 +355,27 @@
     for (const b of $('beats').querySelectorAll('button')) {
       b.setAttribute('aria-checked', String(b.dataset.beat === settings.beat));
     }
+    // 段を出し入れした直後は、つまみを滑らせずにその場へ置く（見えない間は幅が測れないため）
+    if (panelChanged) {
+      for (const id of ['motions', 'tones', 'levels', 'beats', 'ctypes']) {
+        const box = $(id);
+        if (!box.classList.contains('slide-ready')) continue;
+        box.classList.remove('slide-ready');
+        moveThumb(box);
+        requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('slide-ready')));
+      }
+    }
     moveThumbs();
 
-    $('volume').value = settings.volume;
-    $('volume-out').textContent = fmt.volume(settings.volume);
-    $('volume-out').classList.toggle('loud', settings.volume > 1.5);
+    for (const id of ['volume', 'volume-m']) {
+      $(id).value = settings.volume;
+      $(`${id}-out`).textContent = fmt.volume(settings.volume);
+      $(`${id}-out`).classList.toggle('loud', settings.volume > 1.5);
+    }
+    for (const key of MOVIE_SLIDERS) {
+      $(key).value = settings[key];
+      $(`${key}-out`).textContent = fmt[key](settings[key]);
+    }
     // 拍に合わせるときは、スライダーが「何拍で1周」（5段）に変わる
     const rate = $('orbitRate');
     if (settings.beat === 'off') {
@@ -445,7 +544,101 @@
     g.restore();
   }
 
+  // 映画モードの絵：前にスクリーン（ライブは舞台）、まわりに響きの広がり、斜め後ろに響きのスピーカー、足もとに低音の光
+  function drawCinema(now) {
+    const on = settings.enabled;
+    const live = settings.cinemaType === 'live';
+    const b = settings.cinemaBass, sp = settings.cinemaSpace;
+    // 残響の長さ（engine.js の cinemaRt と同じ式）を、輪の大きさにする
+    const rt = (sp <= 0.5 ? 0.6 + 1.2 * sp : 1.2 + 2.0 * (sp - 0.5)) * CINEMA_TYPES[settings.cinemaType].rtScale;
+    const k = Math.max(0, Math.min(1, (rt - 0.6) / 2.7));
+    const ringR = 48 + 40 * k;
+    const dim = on ? 1 : 0.45;
+
+    // 低音：足もとの光。強さで大きさと濃さが変わり、ゆっくり脈打つ
+    const beat = reduceMotion || !on ? 0 : Math.pow(Math.max(0, Math.sin((now / 1000) * Math.PI * 1.6)), 8);
+    const br = 26 + 34 * b + 6 * b * beat;
+    const glow = g.createRadialGradient(CX, CY + 6, 4, CX, CY + 6, br);
+    glow.addColorStop(0, accent);
+    glow.addColorStop(1, 'rgba(255,255,255,0)');
+    g.save();
+    g.globalAlpha = dim * (0.12 + 0.3 * b + 0.12 * b * beat);
+    g.fillStyle = glow;
+    g.beginPath(); g.arc(CX, CY + 6, br, 0, TAU); g.fill();
+    g.restore();
+
+    // 前：スクリーン（ゆるい弧）または舞台（台と照明）。前からの光が頭へ届く
+    g.save();
+    g.globalAlpha = dim;
+    const top = 16;
+    const beam = g.createLinearGradient(0, top, 0, CY - 20);
+    beam.addColorStop(0, 'rgba(255,255,255,.55)');
+    beam.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = beam;
+    g.beginPath(); g.moveTo(CX - 84, top + 4); g.lineTo(CX + 84, top + 4); g.lineTo(CX + 16, CY - 22); g.lineTo(CX - 16, CY - 22); g.closePath(); g.fill();
+    g.lineCap = 'round';
+    if (live) {
+      g.fillStyle = accent; g.globalAlpha = dim * 0.5;
+      roundRect(CX - 70, top, 140, 9, 4.5); g.fill();
+      g.globalAlpha = dim * 0.85;
+      for (const dx of [-46, 0, 46]) { g.beginPath(); g.arc(CX + dx, top - 3, 2.6, 0, TAU); g.fill(); }
+    } else {
+      g.strokeStyle = accent; g.lineWidth = 4; g.globalAlpha = dim * 0.6;
+      g.beginPath(); g.moveTo(CX - 88, top + 6); g.quadraticCurveTo(CX, top - 6, CX + 88, top + 6); g.stroke();
+    }
+    g.restore();
+
+    // 響きの広がり：淡い太い帯と細い線の輪。中から外へ、波がゆっくり広がる
+    g.save();
+    g.strokeStyle = accent;
+    g.globalAlpha = 0.12 * dim; g.lineWidth = 8;
+    g.beginPath(); g.arc(CX, CY, ringR, 0, TAU); g.stroke();
+    g.globalAlpha = 0.45 * dim; g.lineWidth = 1.2;
+    g.beginPath(); g.arc(CX, CY, ringR, 0, TAU); g.stroke();
+    if (on && !reduceMotion) {
+      const period = 1600 + 1400 * k; // 広いほど、ゆっくり
+      for (let i = 0; i < 2; i++) {
+        const t = ((now / period) + i / 2) % 1;
+        g.globalAlpha = 0.28 * (1 - t);
+        g.beginPath(); g.arc(CX, CY, 30 + t * (ringR - 30), 0, TAU); g.stroke();
+      }
+    }
+    g.restore();
+
+    // 斜め後ろ（左右 110°）の響きのスピーカー：輪の上に、頭の方を向けて置く
+    for (const side of [-1, 1]) {
+      const a = side * 110 * Math.PI / 180;
+      const x = CX + ringR * Math.sin(a), y = CY - ringR * Math.cos(a);
+      g.save();
+      g.translate(x, y);
+      g.rotate(Math.atan2(CY - y, CX - x) - Math.PI / 2);
+      g.globalAlpha = dim;
+      g.fillStyle = '#fff';
+      roundRect(-7, -6, 14, 12, 3.5); g.fill();
+      g.strokeStyle = accent; g.lineWidth = 1.4;
+      roundRect(-7, -6, 14, 12, 3.5); g.stroke();
+      g.fillStyle = accent;
+      g.beginPath(); g.arc(0, 1, 2.6, 0, TAU); g.fill();
+      g.restore();
+    }
+
+    // オフのとき：頭のまわりに、ゆっくり広がる輪（「ここを押す」の合図）
+    if (!on && !reduceMotion) {
+      const t = (now / 1800) % 1;
+      g.strokeStyle = `rgba(42,45,56,${0.22 * (1 - t)})`;
+      g.lineWidth = 2;
+      g.beginPath(); g.arc(CX, CY, 34 + t * 22, 0, Math.PI * 2); g.stroke();
+    }
+    drawPerson(on ? 1 : 0.8);
+  }
+
   function draw(now) {
+    if (settings.scene === 'movie') {
+      g.clearRect(0, 0, W, H);
+      drawCinema(now);
+      requestAnimationFrame(draw);
+      return;
+    }
     const on = settings.enabled;
     const depth = settings.orbitDepth;
     const moving = on && depth > 0;
@@ -614,7 +807,12 @@
 
   function bind() {
     $('power').addEventListener('click', () => update({ ...settings, enabled: !settings.enabled }));
-    $('volume').addEventListener('input', (e) => update({ ...settings, volume: Number(e.target.value), enabled: true }));
+    for (const id of ['volume', 'volume-m']) {
+      $(id).addEventListener('input', (e) => update({ ...settings, volume: Number(e.target.value), enabled: true }));
+    }
+    for (const key of MOVIE_SLIDERS) {
+      $(key).addEventListener('input', (e) => update({ ...settings, [key]: Number(e.target.value), enabled: true }));
+    }
     $('orbitRate').addEventListener('input', (e) => {
       const v = Number(e.target.value);
       const next = settings.beat === 'off'
@@ -631,7 +829,8 @@
         update(next);
       });
     }
-    $('reset').addEventListener('click', () => update({ ...DEFAULTS, enabled: settings.enabled }));
+    // 初期値に戻しても、いま見ているモード（音楽／映画）はそのまま
+    $('reset').addEventListener('click', () => update({ ...DEFAULTS, enabled: settings.enabled, scene: settings.scene }));
     $('check-beep').addEventListener('click', beepCheck);
     $('check-page').addEventListener('click', pageCheck);
     $('open-sheet').addEventListener('click', openSheet);
@@ -641,6 +840,8 @@
   }
 
   async function init() {
+    buildScenes();
+    buildCtypes();
     buildMotions();
     buildTones();
     buildLevels();

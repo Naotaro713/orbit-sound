@@ -90,7 +90,8 @@
   }
 
   function applySpeed(el) {
-    if (settings.enabled && settings.speed !== 1) {
+    // 映画モードでは、再生速度は変えない（セリフの高さと口の動きを、元のままにする）
+    if (settings.enabled && settings.scene !== 'movie' && settings.speed !== 1) {
       el.preservesPitch = false; // レコードのように、速さと一緒に音の高さも変える
       if (Math.abs(el.playbackRate - settings.speed) > 0.001) el.playbackRate = settings.speed;
       rateTouched.add(el);
@@ -130,7 +131,7 @@
   // 拍に合わせるときだけ、10 ミリ秒ごとに音を聞かせる（音が鳴っているタブは、裏にあってもタイマーが遅くならない）
   let beatTimer = null;
   function beatActive() {
-    if (!settings.enabled || settings.beat === 'off' || settings.orbitDepth === 0) return false;
+    if (!settings.enabled || settings.scene === 'movie' || settings.beat === 'off' || settings.orbitDepth === 0) return false;
     if (!engine || !ctx || ctx.state !== 'running') return false;
     for (const el of sources.keys()) if (el.isConnected && isPlaying(el)) return true;
     return false;

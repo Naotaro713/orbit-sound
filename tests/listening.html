@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>映画モード 試聴テスト</title>
+<style>
+  :root { --ink: #1d1d1f; --sub: #6e6e73; --line: #e3e3e8; --accent: #3f6fd8; --bg: #f7f7f9; }
+  body { font: 14px/1.6 system-ui, -apple-system, sans-serif; margin: 0; background: var(--bg); color: var(--ink); }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .lead { color: var(--sub); margin: 0 0 18px; }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  label { display: inline-flex; align-items: center; gap: 6px; margin: 0 14px 8px 0; }
+  input[type="number"] { width: 70px; }
+  button { font: inherit; border: 1px solid var(--line); background: #fff; border-radius: 9px; padding: 6px 14px; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  #drop { border: 2px dashed #c9c9d2; border-radius: 12px; padding: 18px; text-align: center; color: var(--sub); margin-bottom: 10px; }
+  #drop.over { border-color: var(--accent); color: var(--accent); }
+  .letters { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+  .letters button { width: 56px; height: 48px; font-size: 18px; font-weight: 700; }
+  .letters button[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 4px; text-align: center; }
+  th:first-child, td:first-child { text-align: left; }
+  select { font: inherit; }
+  #status { color: var(--sub); min-height: 1.6em; }
+  #result { white-space: pre-wrap; background: #f4f4f6; border-radius: 10px; padding: 10px; }
+  .note { color: var(--sub); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>映画モード 試聴テスト</h1>
+  <p class="lead">手持ちの動画・音声ファイルで、映画モードの試作をブラインドで聴き比べます。ファイルはこのブラウザの中だけで処理され、パソコンの外には出ません。🎧 ヘッドホンで聴いてください。</p>
+
+  <section>
+    <h2>1. ファイルと区間を選ぶ</h2>
+    <div id="drop">ここに動画・音声ファイルをドロップ、または <input type="file" id="file" accept="audio/*,video/*"></div>
+    <label>開始 <input type="number" id="start" min="0" value="0" step="1"> 秒</label>
+    <label>長さ <input type="number" id="length" min="10" max="60" value="30" step="5"> 秒</label>
+    <label>種類 <select id="type"><option value="movie">映画（映画・ドラマ・アクション・アニメ）</option><option value="live">ライブ（ライブ・MV）</option></select></label>
+    <p class="note">爆発・音楽・セリフがそろっている場面を選ぶと、違いが分かりやすくなります。</p>
+    <button id="prepare" class="primary" disabled>準備する</button>
+    <p id="status"></p>
+  </section>
+
+  <section id="player" hidden>
+    <h2>2. 聴き比べる</h2>
+    <p class="note">A〜E の中身は隠してあり、順番もばらばらです。どれも大きさをそろえてあるので、「大きいほうが良く聞こえる」ことはありません。再生中にボタンを押すと、同じ位置のまま切り替わります。</p>
+    <button id="play" class="primary">再生</button>
+    <label>音量 <input type="range" id="master" min="0" max="1" step="0.01" value="0.7"></label>
+    <span id="pos" class="note"></span>
+    <div class="letters" id="letters"></div>
+  </section>
+
+  <section id="rating" hidden>
+    <h2>3. 評価する（1〜5。5 がいちばん良い）</h2>
+    <table id="table"></table>
+    <p><label>いちばん良かったもの <select id="best"></select></label></p>
+    <p><label style="display:flex">メモ <input type="text" id="memo" style="flex:1;width:420px" placeholder="気づいたこと（任意）"></label></p>
+    <button id="reveal" class="primary">答えを見て、結果を作る</button>
+  </section>
+
+  <section id="done" hidden>
+    <h2>4. 結果</h2>
+    <p class="note">下の文を「結果をコピー」で写して、Claude に貼り付けてください。</p>
+    <div id="result"></div>
+    <p><button id="copy" class="primary">結果をコピー</button> <span id="copied" class="note"></span></p>
+  </section>
+</main>
+
+<script src="../engine.js"></script>
+<script>
+(() => {
+  'use strict';
+  const { OrbitEngine, sanitize, DEFAULTS } = OrbitSound;
+  const $ = (id) => document.getElementById(id);
+  const flat = sanitize({ ...DEFAULTS, enabled: true });
+
+  // 比べるもの（中身はブラインドで隠す）
+  const VARIANTS = (type) => [
+    { name: 'そのまま', settings: flat },
+    { name: '今の組み合わせ（重低音＋ホール）', settings: { ...flat, bass: 9, clarity: 1, reverb: 0.5, roomSize: 3.5, orbitDepth: 0 } },
+    { name: '試作・控えめ（重低音40%・広がり30%）', settings: { ...flat, scene: 'movie', cinemaType: type, cinemaBass: 0.4, cinemaSpace: 0.3 } },
+    { name: '試作・標準（重低音60%・広がり50%）', settings: { ...flat, scene: 'movie', cinemaType: type, cinemaBass: 0.6, cinemaSpace: 0.5 } },
+    { name: '試作・強め（重低音85%・広がり75%）', settings: { ...flat, scene: 'movie', cinemaType: type, cinemaBass: 0.85, cinemaSpace: 0.75 } }
+  ];
+  const CRITERIA = [['power', '迫力'], ['space', '広がり'], ['voice', 'セリフ・歌の聞きやすさ'], ['comfort', '疲れにくさ']];
+  const LETTERS = ['A', 'B', 'C', 'D', 'E'];
+
+  let fileBuffer = null;   // 選んだファイルの中身
+  let rendered = [];       // { letter, variant, buffer, gain }
+  let ac = null, playing = null, active = 0, startedAt = 0, offset = 0;
+
+  // ---------- ファイル ----------
+  async function setFile(file) {
+    if (!file) return;
+    $('status').textContent = '読み込んでいます…';
+    try {
+      fileBuffer = await file.arrayBuffer();
+      $('prepare').disabled = false;
+      $('status').textContent = `読み込みました（${(file.size / 1048576).toFixed(1)} MB）。区間を決めて「準備する」を押してください。`;
+    } catch (e) {
+      $('status').textContent = 'ファイルを読み込めませんでした。';
+    }
+  }
+  $('file').addEventListener('change', (e) => setFile(e.target.files[0]));
+  const drop = $('drop');
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); setFile(e.dataTransfer.files[0]); });
+
+  // ---------- 人の耳に近い重みづけの大きさ（K 特性） ----------
+  function kRms(buf) {
+    const SR = buf.sampleRate;
+    const coef = (A, f, q, shelf) => {
+      const w = 2 * Math.PI * f / SR, cs = Math.cos(w), al = Math.sin(w) / (2 * q);
+      if (shelf) { const sq = 2 * Math.sqrt(A) * al, a0 = (A + 1) - (A - 1) * cs + sq; return [A * ((A + 1) + (A - 1) * cs + sq) / a0, -2 * A * ((A - 1) + (A + 1) * cs) / a0, A * ((A + 1) + (A - 1) * cs - sq) / a0, 2 * ((A - 1) - (A + 1) * cs) / a0, ((A + 1) - (A - 1) * cs - sq) / a0]; }
+      const a0 = 1 + al; return [(1 + cs) / 2 / a0, -(1 + cs) / a0, (1 + cs) / 2 / a0, -2 * cs / a0, (1 - al) / a0];
+    };
+    const filters = [coef(Math.pow(10, 4 / 40), 1681.97, 0.7072, true), coef(1, 38.13, 0.5003, false)];
+    let sum = 0, count = 0;
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+      let x = buf.getChannelData(ch);
+      for (const [b0, b1, b2, a1, a2] of filters) {
+        const y = new Float32Array(x.length); let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        for (let i = 0; i < x.length; i++) { const v = b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v; }
+        x = y;
+      }
+      for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
+      count += x.length;
+    }
+    return Math.sqrt(sum / count);
+  }
+
+  // ---------- 準備：区間を切り出し、5通りの音を計算で作る ----------
+  $('prepare').addEventListener('click', async () => {
+    $('prepare').disabled = true;
+    stop();
+    try {
+      $('status').textContent = '音を取り出しています…';
+      const tmp = new OfflineAudioContext(2, 1, 48000);
+      const decoded = await tmp.decodeAudioData(fileBuffer.slice(0));
+      const SR = decoded.sampleRate;
+      const start = Math.max(0, Number($('start').value) || 0);
+      const len = Math.min(60, Math.max(10, Number($('length').value) || 30));
+      const i0 = Math.min(Math.floor(start * SR), Math.max(0, decoded.length - SR));
+      const n = Math.min(Math.floor(len * SR), decoded.length - i0);
+      const variants = VARIANTS($('type').value);
+      // ブラインド：中身と文字の対応をばらばらにする
+      const order = variants.map((_, i) => i);
+      const rnd = new Uint32Array(order.length); crypto.getRandomValues(rnd);
+      for (let i = order.length - 1; i > 0; i--) { const j = rnd[i] % (i + 1); [order[i], order[j]] = [order[j], order[i]]; }
+      rendered = [];
+      for (let k = 0; k < order.length; k++) {
+        $('status').textContent = `計算しています… ${k + 1} / ${order.length}`;
+        const v = variants[order[k]];
+        const ctx = new OfflineAudioContext(2, n, SR);
+        const engine = new OrbitEngine(ctx);
+        engine.output.connect(ctx.destination);
+        engine.apply({ ...v.settings, enabled: true });
+        const clip = ctx.createBuffer(2, n, SR);
+        for (let ch = 0; ch < 2; ch++) clip.copyToChannel(decoded.getChannelData(Math.min(ch, decoded.numberOfChannels - 1)).subarray(i0, i0 + n), ch);
+        const src = ctx.createBufferSource(); src.buffer = clip; src.connect(engine.input); src.start(0);
+        const buffer = await ctx.startRendering();
+        rendered.push({ letter: LETTERS[k], variant: v, buffer, loud: kRms(buffer) });
+      }
+      // 大きさをそろえる（いちばん小さいものに合わせる）
+      const minLoud = Math.min(...rendered.map((r) => r.loud));
+      for (const r of rendered) r.gain = minLoud / Math.max(r.loud, 1e-9);
+      buildPlayer();
+      buildRating();
+      $('status').textContent = `準備ができました（${(n / SR).toFixed(0)} 秒）。`;
+    } catch (e) {
+      $('status').textContent = '音を取り出せませんでした。別のファイル（mp4・mp3・wav など）で試してください。';
+    }
+    $('prepare').disabled = false;
+  });
+
+  // ---------- 聴き比べ ----------
+  function buildPlayer() {
+    const box = $('letters'); box.textContent = '';
+    rendered.forEach((r, i) => {
+      const b = document.createElement('button'); b.textContent = r.letter; b.setAttribute('aria-pressed', String(i === active));
+      b.addEventListener('click', () => select(i)); box.appendChild(b);
+    });
+    $('player').hidden = false;
+  }
+  function select(i) {
+    active = i;
+    [...$('letters').children].forEach((b, k) => b.setAttribute('aria-pressed', String(k === i)));
+    if (playing) {
+      const t = ac.currentTime;
+      playing.gains.forEach((g, k) => { g.gain.cancelScheduledValues(t); g.gain.setTargetAtTime(k === i ? rendered[k].gain : 0, t, 0.01); });
+    }
+  }
+  function stop() {
+    if (!playing) return;
+    offset = position();
+    playing.sources.forEach((s) => { try { s.stop(); } catch (_) {} });
+    playing = null;
+    $('play').textContent = '再生';
+  }
+  function position() {
+    if (!playing) return offset;
+    const len = rendered[0].buffer.duration;
+    return (offset + ac.currentTime - startedAt) % len;
+  }
+  $('play').addEventListener('click', () => {
+    if (playing) { stop(); return; }
+    ac = ac || new AudioContext();
+    const master = ac.createGain(); master.gain.value = Number($('master').value); master.connect(ac.destination);
+    const t = ac.currentTime + 0.05;
+    // 5つを同時に流し、選んだものだけを聞こえるようにする（同じ位置のまま切り替えられる）
+    const sources = [], gains = [];
+    rendered.forEach((r, k) => {
+      const s = ac.createBufferSource(); s.buffer = r.buffer; s.loop = true;
+      const g = ac.createGain(); g.gain.value = k === active ? r.gain : 0;
+      s.connect(g).connect(master); s.start(t, offset % r.buffer.duration);
+      sources.push(s); gains.push(g);
+    });
+    playing = { sources, gains, master };
+    startedAt = t;
+    $('play').textContent = '止める';
+  });
+  $('master').addEventListener('input', (e) => { if (playing) playing.master.gain.value = Number(e.target.value); });
+  setInterval(() => { if (playing) $('pos').textContent = `${position().toFixed(1)} 秒`; }, 250);
+
+  // ---------- 評価 ----------
+  function buildRating() {
+    const tb = $('table'); tb.textContent = '';
+    const head = document.createElement('tr');
+    head.innerHTML = '<th></th>' + CRITERIA.map(([, l]) => `<th>${l}</th>`).join('');
+    tb.appendChild(head);
+    rendered.forEach((r) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td><b>${r.letter}</b></td>` + CRITERIA.map(([k]) => `<td><select data-letter="${r.letter}" data-key="${k}"><option value="">―</option>${[1, 2, 3, 4, 5].map((v) => `<option>${v}</option>`).join('')}</select></td>`).join('');
+      tb.appendChild(tr);
+    });
+    $('best').innerHTML = '<option value="">―</option>' + rendered.map((r) => `<option>${r.letter}</option>`).join('');
+    $('rating').hidden = false;
+    $('done').hidden = true;
+  }
+  $('reveal').addEventListener('click', () => {
+    const score = (letter, key) => document.querySelector(`select[data-letter="${letter}"][data-key="${key}"]`).value || '―';
+    const lines = [`映画モード 試聴結果（種類：${$('type').selectedOptions[0].textContent}、${rendered[0].buffer.duration.toFixed(0)} 秒）`];
+    for (const r of rendered) lines.push(`${r.letter}（中身：${r.variant.name}）` + CRITERIA.map(([k, l]) => ` ${l} ${score(r.letter, k)}`).join(''));
+    const best = rendered.find((r) => r.letter === $('best').value);
+    lines.push(`いちばん良い：${best ? `${best.letter}（${best.variant.name}）` : '―'}`);
+    if ($('memo').value.trim()) lines.push(`メモ：${$('memo').value.trim()}`);
+    $('result').textContent = lines.join('\n');
+    $('done').hidden = false;
+  });
+  $('copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('result').textContent); $('copied').textContent = 'コピーしました'; }
+    catch (_) { $('copied').textContent = 'コピーできませんでした。文を選んで写してください'; }
+  });
+})();
+</script>
+</body>
+</html>

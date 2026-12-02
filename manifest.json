@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Orbit Sound",
-  "version": "0.6.0",
-  "description": "YouTube などの音を、8D 回転・音量ブースト（最大300%）・Slowed + Reverb で楽しむための拡張機能。",
+  "version": "0.7.0",
+  "description": "YouTube などの音を、8D 回転・音量ブースト（最大300%）・Slowed + Reverb・映画モード（重低音とホールの響き）で楽しむための拡張機能。",
   "permissions": ["storage"],
   "action": {
     "default_title": "Orbit Sound",

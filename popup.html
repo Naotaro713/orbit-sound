@@ -7,7 +7,9 @@
 </head>
 <body>
   <header class="top">
-    <h1>Orbit Sound</h1>
+    <h1 class="vh">Orbit Sound</h1>
+    <!-- いちばん上の切り替え：音楽（8D・音色・拍）／映画（重低音とホールの響き） -->
+    <div id="scenes" class="scenes" role="radiogroup" aria-label="モード"></div>
     <span id="chip" class="chip"><i></i><span id="chip-text">読み込み中</span></span>
   </header>
 
@@ -23,6 +25,7 @@
       </div>
     </div>
 
+    <div id="music-panel">
     <!-- すりガラスの段：動きと音色 -->
     <section class="module">
       <div id="motions" class="motions" role="radiogroup" aria-label="動き"></div>
@@ -30,7 +33,7 @@
     </section>
 
     <!-- すりガラスの段：音量と回転の速さ -->
-    <section class="module">
+    <section id="music-sliders" class="module">
       <div class="field">
         <label for="volume">音量</label>
         <input type="range" id="volume" min="0" max="3" step="0.05">
@@ -53,6 +56,31 @@
       </div>
       <button id="open-sheet" class="more" type="button" aria-controls="sheet" aria-expanded="false">詳しい調整<span aria-hidden="true">›</span></button>
     </section>
+    </div>
+
+    <!-- 映画モード：種類と、重低音・広がり。「詳しい調整」のボタンは、見えている方の段へ popup.js が移す -->
+    <div id="movie-panel" hidden>
+      <section class="module">
+        <div id="ctypes" class="tones ctypes" role="radiogroup" aria-label="映画モードの種類"></div>
+      </section>
+      <section id="movie-sliders" class="module">
+        <div class="field">
+          <label for="volume-m">音量</label>
+          <input type="range" id="volume-m" min="0" max="3" step="0.05">
+          <output id="volume-m-out" for="volume-m"></output>
+        </div>
+        <div class="field">
+          <label for="cinemaBass">重低音</label>
+          <input type="range" id="cinemaBass" min="0" max="1" step="0.01">
+          <output id="cinemaBass-out" for="cinemaBass"></output>
+        </div>
+        <div class="field">
+          <label for="cinemaSpace">広がり</label>
+          <input type="range" id="cinemaSpace" min="0" max="1" step="0.01">
+          <output id="cinemaSpace-out" for="cinemaSpace"></output>
+        </div>
+      </section>
+    </div>
 
     <!-- 詳しい調整（下からせり上がる板） -->
     <div id="scrim" class="scrim" hidden></div>
@@ -61,6 +89,8 @@
         <h2 id="sheet-title">詳しい調整</h2>
         <button id="close-sheet" class="close" type="button">閉じる</button>
       </div>
+      <p id="sheet-movie-note" class="sheet-note" hidden>映画モードでは、回転・再生速度・音色は使いません。セリフの声はそのままに、低音と響きだけを足します。</p>
+      <div id="sheet-music">
       <div class="field">
         <label for="orbitDepth">回転の深さ</label>
         <input type="range" id="orbitDepth" min="0" max="1" step="0.01">
@@ -90,6 +120,7 @@
         <label for="roomSize">残響の長さ</label>
         <input type="range" id="roomSize" min="0.5" max="6" step="0.1">
         <output id="roomSize-out" for="roomSize"></output>
+      </div>
       </div>
       <div class="check">
         <span class="check-title">左右チェック</span>
