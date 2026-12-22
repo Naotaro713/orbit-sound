@@ -7,6 +7,9 @@
 
   const { OrbitEngine, sanitize } = globalThis.OrbitSound;
   const SITE_KEY = 'site:' + location.hostname;
+  // 著作権保護（DRM）つきでも、つないで音を受け取れることを実際に確かめたサイト。
+  // ほかのサイトは、つなぐと無音になるおそれがあるので、保護つきにはつながない
+  const DRM_OK = ['www.primevideo.com'].includes(location.hostname);
 
   let settings = sanitize({});
   let ctx = null;
@@ -21,7 +24,7 @@
 
   // つなぐと無音になってしまう要素は、つながずに理由を返す
   function blockReason(el) {
-    if (el.mediaKeys) return 'protected'; // 著作権保護（DRM）つき
+    if (el.mediaKeys && !DRM_OK) return 'protected'; // 著作権保護（DRM）つき
     const src = el.currentSrc || el.src || '';
     if (/^https?:/i.test(src)) {
       try {
@@ -123,7 +126,7 @@
     el.addEventListener('pause', restartBeats);
     el.addEventListener('encrypted', () => {
       // 再生途中で保護つきに変わった場合
-      if (!sources.has(el)) blocked.set(el, 'protected');
+      if (!sources.has(el) && !DRM_OK) blocked.set(el, 'protected');
     });
   }
 
